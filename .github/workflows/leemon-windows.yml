@@ -1,0 +1,61 @@
+name: Leemon POS Windows
+
+on:
+  push:
+    branches: [ci/leemon-windows]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      FLUTTER_VERSION: 3.50.1
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Set up Flutter
+        shell: pwsh
+        run: |
+          $flutterSdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          git clone --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git $flutterSdk
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK checkout failed.' }
+          Join-Path $flutterSdk 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build app and update package
+        shell: pwsh
+        run: ./tools/build-update-package.ps1
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $metadata = Get-ChildItem 'build/update-packages' -Filter '*.zip.json'
+          if (@($metadata).Count -ne 1) { throw 'Expected one update manifest.' }
+          $release = Get-Content -LiteralPath $metadata.FullName -Raw | ConvertFrom-Json
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) { throw 'Inno Setup 6 was not found.' }
+          $output = Join-Path $env:GITHUB_WORKSPACE 'build/installers'
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          & $compiler "/DMyAppVersion=$($release.version)" "/O$output" 'installer/leemon_setup.iss'
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Leemon-POS-Windows-x64
+          path: |
+            build/installers/*.exe
+            build/update-packages/*.zip
+            build/update-packages/*.zip.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
